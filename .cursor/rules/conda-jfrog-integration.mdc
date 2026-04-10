@@ -1,0 +1,88 @@
+---
+description: Integration patterns for Conda with JFrog Artifactory and Xray
+alwaysApply: true
+---
+
+# Conda + JFrog Artifactory/Xray Integration
+
+## Artifactory as Conda Channel
+
+Conda packages are served via Artifactory's Conda repository type. The typical setup uses a three-repo pattern:
+
+1. **Local** repo (`conda-local`): hosts internally built conda packages
+2. **Remote** repo (`conda-remote`): proxies and caches upstream channels (e.g., `https://repo.anaconda.com/pkgs/main`)
+3. **Virtual** repo (`conda-virtual`): aggregates local + remote into a single channel URL
+
+When creating repositories via the JFrog MCP tools, note that `conda` is not listed as a `packageType` in `create_repository`. Use `generic` as the package type and configure the repository layout for Conda, or create Conda repos through the Artifactory UI/REST API directly.
+
+## Configuring Conda to Use Artifactory
+
+Set the Artifactory virtual repo as the Conda channel in `.condarc` or `environment.yml`:
+
+```yaml
+# .condarc
+channels:
+  - https://<JFROG_URL>/artifactory/api/conda/<VIRTUAL_REPO>
+ssl_verify: true
+```
+
+For authenticated access, configure credentials:
+```bash
+conda config --set channel_alias "https://<JFROG_URL>/artifactory/api/conda"
+# Use token-based auth (preferred over username/password)
+export CONDA_TOKEN="<ACCESS_TOKEN>"
+```
+
+Or use `.netrc` for authentication:
+```
+machine <JFROG_URL>
+login <USERNAME>
+password <API_KEY_OR_TOKEN>
+```
+
+## Uploading Conda Packages to Artifactory
+
+After building with `conda build`:
+```bash
+anaconda upload --force \
+  -u "<JFROG_URL>/artifactory/api/conda/<LOCAL_REPO>" \
+  /path/to/conda-package.tar.bz2
+```
+
+Or use the Artifactory REST API / JFrog CLI:
+```bash
+jf rt upload "output/*.tar.bz2" "conda-local/<channel>/<subdir>/"
+```
+
+## Xray Scanning for Conda
+
+- Enable Xray indexing on Conda repositories (set `xrayIndex: true` when creating repos)
+- Xray scans conda packages for known CVEs in the dependency tree
+- Use the JFrog MCP tools to check vulnerabilities:
+  - `list_catalog_version_vulnerabilities` — check a specific package version for CVEs
+  - `list_catalog_vulnerabilities` — look up details of a specific CVE
+  - `get_curation_package_status` — check if a package version is approved/blocked
+- Note: Xray catalog and curation MCP tools support `pypi`, `npm`, `maven`, `golang`, `nuget`, `huggingface`, and `rubygems`. For conda-specific packages, check vulnerabilities via the Artifactory UI/Xray UI or the underlying pip package name when applicable.
+
+## Security Workflow
+
+1. **Before adding a dependency**: check its curation status and known vulnerabilities via MCP tools (use the pip equivalent name if the package exists on PyPI)
+2. **Pin versions**: always pin exact versions to avoid pulling in newly vulnerable releases
+3. **Monitor**: set up Xray watches and policies on Conda repositories for continuous scanning
+4. **Remediate**: when Xray flags a CVE, update `environment.yml` to a patched version and re-lock
+
+## CI/CD Integration
+
+```bash
+# Configure conda to use Artifactory (in CI)
+conda config --set ssl_verify true
+conda config --prepend channels "https://${JFROG_URL}/artifactory/api/conda/${CONDA_VIRTUAL_REPO}"
+conda config --set channel_alias "https://${JFROG_URL}/artifactory/api/conda"
+
+# Create environment from lock file
+conda env create -f environment.yml -n ci-env
+conda activate ci-env
+
+# After build, upload to Artifactory
+jf rt upload "dist/*.tar.bz2" "${CONDA_LOCAL_REPO}/linux-64/"
+```

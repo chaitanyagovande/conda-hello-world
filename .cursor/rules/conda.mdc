@@ -1,0 +1,70 @@
+---
+description: Conda package manager conventions and best practices
+globs: "{**/environment.yml,**/environment.yaml,**/conda.yml,**/conda.yaml,**/.condarc,**/meta.yaml,**/conda-build/**}"
+alwaysApply: false
+---
+
+# Conda Package Manager Standards
+
+## Environment Files
+
+- Define environments in `environment.yml` at the repo root
+- Always pin major.minor versions for reproducibility: `numpy=1.26.*`
+- Pin exact versions (`numpy=1.26.4`) for production/CI environments
+- Separate conda and pip dependencies clearly:
+  ```yaml
+  dependencies:
+    - python=3.11.*
+    - numpy=1.26.*
+    - pip:
+      - some-pip-only-package==2.1.0
+  ```
+- Minimize pip dependencies; prefer conda packages when available
+- Specify the channel order explicitly:
+  ```yaml
+  channels:
+    - defaults
+  ```
+
+## Environment Management
+
+- Name environments descriptively matching the project: `conda-hello-world`
+- Create from file: `conda env create -f environment.yml`
+- Update existing: `conda env update -f environment.yml --prune`
+- Export reproducible lock: `conda list --export > conda-lock.txt`
+- Never use `conda install` ad-hoc in CI; always install from `environment.yml`
+
+## .condarc Configuration
+
+- When using Artifactory as a Conda channel, configure `.condarc`:
+  ```yaml
+  channels:
+    - https://<ARTIFACTORY_URL>/artifactory/api/conda/<REPO_KEY>
+  channel_alias: https://<ARTIFACTORY_URL>/artifactory/api/conda
+  default_channels:
+    - https://<ARTIFACTORY_URL>/artifactory/api/conda/<REPO_KEY>
+  ssl_verify: true
+  ```
+- Never disable SSL verification in production (`ssl_verify: false`)
+- Store `.condarc` templates in the repo; generate instance-specific versions at runtime
+
+## Conda Build (meta.yaml)
+
+- Place `meta.yaml` under `conda-build/` or `recipe/` directory
+- Include `run_exports` for shared libraries
+- Pin build and host dependencies carefully
+- Use Jinja2 templating for version variables:
+  ```yaml
+  {% set version = "1.0.0" %}
+  package:
+    name: my-package
+    version: {{ version }}
+  ```
+
+## Best Practices
+
+- Prefer `conda` over `pip` for packages available in both
+- Use `conda clean --all` in CI to reduce image/cache size
+- Run `conda env export --no-builds` to produce cross-platform environment files
+- Avoid mixing `conda install` and `pip install` for the same package
+- Use `--strict-channel-priority` to avoid unexpected package resolution

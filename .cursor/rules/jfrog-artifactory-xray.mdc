@@ -1,0 +1,78 @@
+---
+description: JFrog Artifactory and Xray conventions and MCP tool usage
+alwaysApply: true
+---
+
+# JFrog Artifactory & Xray
+
+## Available MCP Tools
+
+This project has the `user-jfrog` MCP server enabled. Use these tools via `CallMcpTool` with `server: "user-jfrog"`.
+
+### Repository Management
+- `list_repositories` — list repos; filter by `type` (local/remote/virtual/federated) and `packageType`
+- `create_repository` — create a repo with `key`, `rclass`, `packageType`, `xrayIndex`, etc.
+
+### Package Intelligence
+- `get_catalog_package_entity` — get public info (description, license, latest version, malicious flag) for a package
+- `list_catalog_package_versions` — list known versions of a package
+- `list_catalog_version_vulnerabilities` — list CVEs affecting a specific package version
+- `list_catalog_vulnerabilities` — look up a specific CVE by ID
+
+### Curation
+- `get_curation_package_status` — check if a package version is approved, blocked, or inconclusive
+
+### Artifact Analysis
+- `get_artifacts_summary` — get security/license summary for artifacts by path or checksum
+- `get_rt_package_version` — find which repos in your org contain a specific package version
+- `get_rt_package_versions` — list all versions of a package across your org
+
+### Projects
+- `list_projects` / `get_project_info` / `create_project` — manage JFrog projects
+
+## Repository Naming Convention
+
+Follow this pattern for repository keys:
+- `<tech>-<type>` e.g., `conda-local`, `conda-remote`, `conda-virtual`
+- Keys must be 2-57 chars, lowercase `a-z`, `0-9`, or `-`, starting with a letter
+
+## Repository Setup Pattern
+
+Always create the three-repo pattern (local + remote + virtual):
+
+```
+1. Local  → stores your own packages
+2. Remote → proxies upstream registries (caches packages)
+3. Virtual → aggregates local + remote into one URL for clients
+```
+
+When creating repos, always enable Xray indexing (`xrayIndex: true`) unless there is a specific reason not to.
+
+## Security Best Practices
+
+- **Check before you add**: before introducing a new dependency, use `get_catalog_package_entity` to inspect it and `list_catalog_version_vulnerabilities` to check for CVEs
+- **Verify curation**: use `get_curation_package_status` to confirm the package version is approved by your org's policies
+- **Never ignore Xray violations**: if Xray flags a critical/high CVE, find an alternative or patched version before proceeding
+- **Audit regularly**: use `get_artifacts_summary` to review security posture of deployed artifacts
+
+## Authentication
+
+- Use JFrog access tokens (not API keys, which are deprecated)
+- Store tokens in environment variables (`JFROG_ACCESS_TOKEN`), never in source code
+- For CI, use project-scoped tokens with minimal permissions
+- Rotate tokens on a regular schedule
+
+## Common Workflows
+
+### Adding a new dependency
+1. `get_catalog_package_entity` — verify it is legitimate and not flagged as malicious
+2. `list_catalog_version_vulnerabilities` — check the target version for known CVEs
+3. `get_curation_package_status` — confirm organizational approval
+4. Add to `environment.yml` with pinned version
+5. Test and commit
+
+### Investigating a CVE
+1. `list_catalog_vulnerabilities` with the CVE ID — get affected packages and severity
+2. `get_rt_package_version` — check if affected versions are deployed in your org
+3. Update affected environments to patched versions
+4. Verify the fix with `list_catalog_version_vulnerabilities` on the new version

@@ -1,0 +1,60 @@
+---
+description: Standards for writing shell scripts in this project
+globs: "**/*.sh"
+alwaysApply: false
+---
+
+# Shell Script Standards
+
+## Shebang & Options
+
+- Always start scripts with `#!/usr/bin/env bash`
+- Enable strict mode at the top of every script:
+  ```bash
+  set -euo pipefail
+  ```
+- Use `set -x` only behind a `DEBUG` or `VERBOSE` guard, never unconditionally
+
+## Style
+
+- Use `snake_case` for variable and function names
+- Quote all variable expansions: `"${var}"` not `$var`
+- Use `[[ ]]` for conditionals instead of `[ ]`
+- Use `$(command)` instead of backticks for command substitution
+- Prefer `local` for function-scoped variables
+- Keep functions short (<40 lines); extract helpers for reuse
+
+## Error Handling
+
+- Trap errors for cleanup:
+  ```bash
+  cleanup() { rm -rf "${TMPDIR:-}"; }
+  trap cleanup EXIT ERR
+  ```
+- Validate required environment variables early with clear error messages:
+  ```bash
+  : "${JFROG_URL:?JFROG_URL must be set}"
+  ```
+- Return meaningful exit codes (0 = success, 1 = general error, 2 = usage error)
+
+## Security
+
+- Never hardcode secrets, tokens, or passwords in scripts
+- Source credentials from environment variables or secure vaults
+- Use `chmod 700` for scripts that contain or handle sensitive operations
+- Avoid `eval` unless absolutely necessary
+
+## Portability
+
+- Target Bash 4+ features but document any version requirements
+- Use `command -v` to check for required tools before running
+- Prefer POSIX-compatible utilities where possible; note platform-specific tools in comments
+
+## Logging
+
+- Write informational output to stderr (`>&2`), not stdout
+- Use a consistent log function:
+  ```bash
+  log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
+  ```
+- Reserve stdout for machine-readable output (JSON, paths, etc.)

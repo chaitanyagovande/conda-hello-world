@@ -1,0 +1,342 @@
+name: "JFCLI: CONDA"
+on:
+  workflow_dispatch:
+    inputs:
+      xrayWatches:
+        description: 'Xray Watches'
+        required: false
+        default: ''
+        type: string
+  push:
+    branches: ["main"]
+
+permissions:
+  actions: read
+  id-token: write
+  packages: write
+  contents: read
+  security-events: write
+  attestations: write
+
+env:
+  JF_RT_URL: "https://${{ vars.JF_NAME }}.jfrog.io"
+  BUILD_NAME: "cg-conda-hello-world"
+  JFROG_XRAY_WATCHES: ${{ github.event.inputs.xrayWatches }}
+  JOB_SUMMARY: false
+  JFROG_CLI_LOG_LEVEL: DEBUG
+  PYTHON_VERSION: "3.11"
+  DEFAULT_WORKSPACE: "${{ github.workspace }}"
+
+jobs:
+  condaPackage:
+    name: "Conda Package"
+    env:
+      BUILD_ID: "cg-conda-hello-world-${{ github.run_number }}"
+      RT_REPO_CONDA_VIRTUAL: "cg-lab-conda-virtual"
+      RT_REPO_CONDA_LOCAL: "cg-lab-conda-local"
+      RT_PROJECT_KEY: ${{ vars.JF_PROJECT_KEY }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: "${{ env.DEFAULT_WORKSPACE }}"
+    steps:
+      # ── Prerequisites ─────────────────────────────────────────
+      - name: "Install prereqs tools"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq tree
+          sudo wget https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -O /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
+          jq --version
+
+      # ── JFrog CLI (OIDC) ──────────────────────────────────────
+      - name: "Setup JFrog CLI"
+        uses: jfrog/setup-jfrog-cli@v4
+        id: setup-cli
+        env:
+          JF_URL: ${{ env.JF_RT_URL }}
+          JFROG_CLI_LOG_LEVEL: ${{ env.JFROG_CLI_LOG_LEVEL }}
+          JF_GIT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          version: latest
+          oidc-provider-name: ${{ vars.JF_OIDC_PROVIDER_NAME }}
+          disable-job-summary: ${{ env.JOB_SUMMARY }}
+          disable-auto-build-publish: true
+
+      # ── Clone ──────────────────────────────────────────────────
+      - name: "Clone VCS"
+        uses: actions/checkout@v4
+
+      # ── Conda / Miniconda ──────────────────────────────────────
+      - name: "Setup Miniconda (Python ${{ env.PYTHON_VERSION }})"
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          activate-environment: conda-hello-world
+          environment-file: environment.yml
+          auto-activate-base: false
+          miniforge-version: latest
+
+      - name: "Install conda-build"
+        shell: bash -el {0}
+        run: conda install -y conda-build conda-verify
+
+      # ── Software versions ──────────────────────────────────────
+      - name: "Software versions"
+        shell: bash -el {0}
+        run: |
+          jf --version
+          jf rt ping
+          python --version
+          pip --version
+          conda --version
+          conda info
+          jf config show
+
+      # ── Configure Conda to resolve from Artifactory ────────────
+      - name: "Config Conda channels (Artifactory)"
+        shell: bash -el {0}
+        run: |
+          conda config --remove channels defaults 2>/dev/null || true
+          conda config --remove channels conda-forge 2>/dev/null || true
+          conda config --remove-key default_channels 2>/dev/null || true
+          conda config --add default_channels "${{ env.JF_RT_URL }}/artifactory/api/conda/${{ env.RT_REPO_CONDA_VIRTUAL }}"
+          conda config --prepend channels "${{ env.JF_RT_URL }}/artifactory/api/conda/${{ env.RT_REPO_CONDA_VIRTUAL }}"
+          conda config --set ssl_verify true
+          echo "--- Conda channel config ---"
+          conda config --show channels
+          conda config --show default_channels
+
+      # ── List workspace ─────────────────────────────────────────
+      - name: "List workspace"
+        run: |
+          pwd
+          tree .
+
+      # ── Step Summary ───────────────────────────────────────────
+      - name: "Conda: Summary"
+        shell: bash -el {0}
+        run: |
+          echo "# :frog: Conda: Summary :pushpin:" >> $GITHUB_STEP_SUMMARY
+          echo " " >> $GITHUB_STEP_SUMMARY
+          echo " - Installed JFrog CLI [$(jf --version)](https://jfrog.com/getcli/) and Python $(python --version 2>&1) " >> $GITHUB_STEP_SUMMARY
+          echo " - Conda $(conda --version 2>&1) " >> $GITHUB_STEP_SUMMARY
+          echo " - Configured JFrog CLI with SaaS Artifactory OIDC integration " >> $GITHUB_STEP_SUMMARY
+          echo " " >> $GITHUB_STEP_SUMMARY
+          echo " - Variables info" >> $GITHUB_STEP_SUMMARY
+          echo "   - ID: ${{ env.BUILD_ID }} " >> $GITHUB_STEP_SUMMARY
+          echo "   - Build Name: ${{ env.BUILD_NAME }} " >> $GITHUB_STEP_SUMMARY
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            echo "   - Project Key: ${{ env.RT_PROJECT_KEY }}" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "   - Conda Virtual Repo (resolve): ${{ env.RT_REPO_CONDA_VIRTUAL }}" >> $GITHUB_STEP_SUMMARY
+          echo "   - Conda Local Repo (deploy): ${{ env.RT_REPO_CONDA_LOCAL }}" >> $GITHUB_STEP_SUMMARY
+          echo " " >> $GITHUB_STEP_SUMMARY
+
+      # ── Configure JFrog CLI pip resolver ──────────────────────
+      - name: "Config: JFrog pip resolver"
+        shell: bash -el {0}
+        run: |
+          jf pipc --global --repo-resolve="${{ env.RT_REPO_CONDA_VIRTUAL }}"
+
+      # ── Curation audit ─────────────────────────────────────────
+      - name: "Curation: audit"
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash -el {0}
+        run: |
+          jf ca --format=table --threads=100
+
+      # ── Xray & JAS: Audit ─────────────────────────────────────
+      - name: "Xray & JAS: Audit"
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash -el {0}
+        run: |
+          PROJECT_FLAG=""
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+          fi
+
+          if [ -z "${{ env.JFROG_XRAY_WATCHES }}" ]; then
+            jf audit --pip \
+              --sast=true \
+              --sca=true \
+              --secrets=true \
+              --licenses=true \
+              --validate-secrets=true \
+              --vuln=true \
+              --format=table \
+              --extended-table=true \
+              --threads=100 \
+              --exclusions=".build;.git" \
+              --fail=false \
+              ${PROJECT_FLAG}
+          else
+            jf audit --pip \
+              --sast=true \
+              --sca=true \
+              --secrets=true \
+              --licenses=true \
+              --validate-secrets=true \
+              --vuln=true \
+              --format=table \
+              --extended-table=true \
+              --threads=100 \
+              --exclusions=".build;.git" \
+              --fail=false \
+              --watches "${{ env.JFROG_XRAY_WATCHES }}" \
+              ${PROJECT_FLAG}
+          fi
+
+      # ── Build Conda package ────────────────────────────────────
+      - name: "Package: Conda Build"
+        id: conda-build
+        shell: bash -el {0}
+        run: |
+          mkdir -p dist
+          conda build recipe/ \
+            --output-folder dist/ \
+            --no-anaconda-upload
+          PACKAGE_PATH=$(conda build recipe/ --output-folder dist/ --output)
+          echo "package_path=${PACKAGE_PATH}" >> "$GITHUB_OUTPUT"
+          echo "Built: ${PACKAGE_PATH}"
+          ls -la dist/
+
+      # ── Run tests ──────────────────────────────────────────────
+      - name: "Package: Tests"
+        shell: bash -el {0}
+        run: |
+          pip install -e .
+          python -c "from app.main import app; print('App imported successfully')"
+          python -c "import numpy; import yaml; import flask; import PIL; import cryptography; print('All deps OK')"
+
+      # ── Xray: Artifact scan ────────────────────────────────────
+      - name: "Package: Xray - Artifact scan"
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash -el {0}
+        run: |
+          PROJECT_FLAG=""
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+          fi
+
+          jf scan . \
+            --format=table \
+            --extended-table=true \
+            --threads=100 \
+            --exclusions=".build;.git" \
+            --fail=false \
+            ${PROJECT_FLAG}
+
+      # ── Upload to Artifactory ──────────────────────────────────
+      - name: "Upload: Conda package to Artifactory"
+        run: |
+          PROJECT_FLAG=""
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+          fi
+
+          SUBDIR="noarch"
+          PACKAGE_PATH="${{ steps.conda-build.outputs.package_path }}"
+          if [[ "${PACKAGE_PATH}" == *"/linux-64/"* ]]; then SUBDIR="linux-64"; fi
+          if [[ "${PACKAGE_PATH}" == *"/osx-64/"* ]]; then SUBDIR="osx-64"; fi
+          if [[ "${PACKAGE_PATH}" == *"/osx-arm64/"* ]]; then SUBDIR="osx-arm64"; fi
+
+          jf rt upload \
+            "${PACKAGE_PATH}" \
+            "${{ env.RT_REPO_CONDA_LOCAL }}/${SUBDIR}/" \
+            --build-name="${{ env.BUILD_NAME }}" \
+            --build-number="${{ env.BUILD_ID }}" \
+            --module="${{ env.BUILD_NAME }}" \
+            --flat \
+            ${PROJECT_FLAG}
+
+      # ── Build Info ─────────────────────────────────────────────
+      - name: "BuildInfo: Collect env"
+        run: |
+          PROJECT_FLAG=""
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+          fi
+          jf rt bce ${{ env.BUILD_NAME }} ${{ env.BUILD_ID }} ${PROJECT_FLAG}
+
+      - name: "BuildInfo: Add VCS info"
+        run: |
+          PROJECT_FLAG=""
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+          fi
+          jf rt bag ${{ env.BUILD_NAME }} ${{ env.BUILD_ID }} ${PROJECT_FLAG}
+
+      - name: "BuildInfo: Add Conda dependencies"
+        shell: bash -el {0}
+        run: |
+          PROJECT_FLAG=""
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+          fi
+
+          DEPS_SPEC="$(mktemp)"
+          conda list -n conda-hello-world --json | python3 -c "
+          import sys, json, os
+
+          repo = '${{ env.RT_REPO_CONDA_VIRTUAL }}'
+          pkgs = json.load(sys.stdin)
+          files = []
+          for pkg in pkgs:
+              name = pkg.get('name', '')
+              dist_name = pkg.get('dist_name', '')
+              if not dist_name or name == 'conda-hello-world':
+                  continue
+              files.append({'pattern': repo + '/*/' + dist_name + '.*'})
+
+          json.dump({'files': files}, sys.stdout, indent=2)
+          " > "${DEPS_SPEC}"
+
+          DEP_COUNT=$(python3 -c "import json; print(len(json.load(open('${DEPS_SPEC}'))['files']))")
+          echo "Adding ${DEP_COUNT} dependencies from Artifactory to build-info"
+          jf rt bad ${{ env.BUILD_NAME }} ${{ env.BUILD_ID }} \
+            --from-rt \
+            --module="${{ env.BUILD_NAME }}" \
+            ${PROJECT_FLAG} \
+            --spec="${DEPS_SPEC}" || echo "WARN: Failed to add some dependencies"
+          rm -f "${DEPS_SPEC}"
+
+      - name: "BuildInfo: Build Publish"
+        run: |
+          PROJECT_FLAG=""
+          if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+            PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+          fi
+
+          jf rt bp ${{ env.BUILD_NAME }} ${{ env.BUILD_ID }} \
+            --detailed-summary=true \
+            ${PROJECT_FLAG}
+
+      # ── Xray: Build scan ───────────────────────────────────────
+      # - name: "BuildInfo: Xray - Build scan"
+      #   timeout-minutes: 15
+      #   continue-on-error: true
+      #   run: |
+      #     PROJECT_FLAG=""
+      #     if [ -n "${{ env.RT_PROJECT_KEY }}" ]; then
+      #       PROJECT_FLAG="--project=${{ env.RT_PROJECT_KEY }}"
+      #     fi
+      #     jf bs ${{ env.BUILD_NAME }} ${{ env.BUILD_ID }} --fail=false --format=table --extended-table=true --vuln=true ${PROJECT_FLAG}
+
+      # ── Optional: Add Builds to Indexing Configuration ─────────
+      # - name: "Optional: Add Builds to Indexing Configuration"
+      #   run: |
+      #     jf xr curl "/api/v1/binMgr/builds" -H 'Content-Type: application/json' -d '{"names": ["${{ env.BUILD_NAME }}"] }'
+
+      # ── Optional: Release Bundle v2 ───────────────────────────
+      # - name: "RLM: RBv2 Create NEW"
+      #   env:
+      #     RBv2_SPEC_JSON: "rbv2-spec-info.json"
+      #   run: |
+      #     echo "{ \"files\": [ {\"build\": \"${{ env.BUILD_NAME }}/${{ env.BUILD_ID }}\", \"includeDeps\":\"false\"} ] }" > ${{ env.RBv2_SPEC_JSON }}
+      #     jf rbc ${{ env.BUILD_NAME }} ${{ env.BUILD_ID }} --sync=true --signing-key=${{ secrets.RBV2_SIGNING_KEY }} --spec=${{ env.RBv2_SPEC_JSON }} --project=${{ env.RT_PROJECT_KEY }}
