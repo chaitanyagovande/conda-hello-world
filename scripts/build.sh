@@ -237,6 +237,8 @@ json.dump({'files': files}, sys.stdout, indent=2)
 
 DEP_COUNT="$(python3 -c "import json; print(len(json.load(open('${DEPS_SPEC}'))['files']))" 2>/dev/null || echo '0')"
 log "Adding ${DEP_COUNT} dependencies from Artifactory to build-info"
+cp "${DEPS_SPEC}" "${OUTPUT_DIR}/deps-filespec.json"
+log "Dependency spec saved to ${OUTPUT_DIR}/deps-filespec.json"
 
 jf rt bad "${BUILD_NAME}" "${BUILD_NUMBER}" \
     --from-rt \
